@@ -12,12 +12,14 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     private let statusItem: NSStatusItem
     private let camera: CameraManager
     private let preferences: Preferences
+    private let recording: TestRecording
     private let windowController: PreviewWindowController
 
-    init(camera: CameraManager, preferences: Preferences) {
+    init(camera: CameraManager, preferences: Preferences, recording: TestRecording) {
         self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         self.camera = camera
         self.preferences = preferences
+        self.recording = recording
         self.windowController = PreviewWindowController(preferences: preferences)
         super.init()
 
@@ -31,8 +33,16 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             guard let self else { return }
             Task { await self.camera.start() }
         }
+        // Abandon any test recording (deleting its file) before stopping.
         windowController.onHide = { [weak self] in
-            self?.camera.stop()
+            guard let self else { return }
+            Task {
+                await self.recording.cancel()
+                // The window may have been re-shown while cancelling.
+                if !self.windowController.isVisible {
+                    self.camera.stop()
+                }
+            }
         }
     }
 
@@ -60,7 +70,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
 
     private func togglePreview() {
         windowController.toggle {
-            PreviewContentView(camera: camera, preferences: preferences)
+            PreviewContentView(camera: camera, preferences: preferences, recording: recording)
         }
     }
 
@@ -88,7 +98,10 @@ final class StatusItemController: NSObject, NSMenuDelegate {
 
     @objc private func selectCamera(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? String else { return }
-        Task { await camera.select(cameraID: id) }
+        Task {
+            await recording.cancel()
+            await camera.select(cameraID: id)
+        }
     }
 
     @objc private func toggleMirror(_ sender: NSMenuItem) {
