@@ -15,3 +15,18 @@ final class CameraErrorTests: XCTestCase {
         XCTAssertFalse(CameraError.deviceUnavailable.isPermissionError)
     }
 }
+
+final class RecordingErrorTests: XCTestCase {
+    func testEveryErrorHasTitleAndMessage() {
+        for error in [RecordingError.microphoneAccessDenied, .noMicrophone, .recordingFailed] {
+            XCTAssertFalse(error.title.isEmpty)
+            XCTAssertFalse(error.message.isEmpty)
+        }
+    }
+
+    func testOnlyMicrophoneDeniedIsPermissionError() {
+        XCTAssertTrue(RecordingError.microphoneAccessDenied.isPermissionError)
+        XCTAssertFalse(RecordingError.noMicrophone.isPermissionError)
+        XCTAssertFalse(RecordingError.recordingFailed.isPermissionError)
+    }
+}

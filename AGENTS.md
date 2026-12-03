@@ -34,6 +34,14 @@ This file guides LLM agents working in this repository. Keep it current as the a
   - Reset window size and position.
   - Quit.
 - Camera failures display a native error view with a clear explanation.
+- A record button in the preview's bottom-right corner tests the camera and
+  microphone:
+  - 3-second countdown shown large in the centre of the preview.
+  - The button becomes a stop button while recording (60-second cap).
+  - Stopping plays the clip back once in the preview.
+  - Recordings are deleted immediately after playback, and whenever the flow
+    is abandoned. Never keep recordings.
+  - The microphone is attached to the session only while recording.
 
 ## Non-functional Requirements
 
@@ -139,6 +147,7 @@ Owns application lifecycle.
 - Mock camera devices where practical.
 - Manually verify:
   - Camera permissions.
+  - Microphone permission and test recording playback.
   - Camera switching.
   - Menu bar behaviour.
   - Launch at login.
