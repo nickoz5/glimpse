@@ -22,6 +22,8 @@
     <true/>
     <key>NSCameraUsageDescription</key>
     <string>Glimpse shows a live preview of your camera so you can check your framing and lighting before a call.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Glimpse records a short test clip so you can check your microphone before a call. Clips are deleted right after playback.</string>
     <key>NSHighResolutionCapable</key>
     <true/>
 </dict>
