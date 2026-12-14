@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// Round glass button in the preview's bottom-right corner that starts a test
-/// recording, stops it, or dismisses its playback, depending on the phase.
+/// Round glass button in the preview's bottom-right corner that starts or
+/// stops a test recording. It is hidden during playback, where the playback
+/// bar's stop button takes its place.
 ///
 /// Styled to match `PreviewCloseButton` so the two controls read as a pair.
 struct RecordButton: View {

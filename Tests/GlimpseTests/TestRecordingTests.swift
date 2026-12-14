@@ -34,14 +34,25 @@ final class TestRecordingTests: XCTestCase {
             return self.isRecording
         }
         XCTAssertEqual(seen, [3, 2, 1])
+        XCTAssertEqual(backend.prepareCount, 1)
         XCTAssertEqual(backend.beginCount, 1)
         XCTAssertTrue(FileManager.default.fileExists(atPath: try XCTUnwrap(backend.url).path))
     }
 
     func testCancelDuringCountdownNeverRecords() async throws {
         recording.start()
-        try await waitUntil { self.recording.phase == .countingDown(3) }
+        try await waitUntil { self.recording.phase == .countingDown(2) }
+        XCTAssertEqual(backend.prepareCount, 1, "Readiness is checked before the countdown runs")
         await recording.cancel()
+        XCTAssertEqual(recording.phase, .idle)
+        XCTAssertEqual(backend.beginCount, 0)
+    }
+
+    func testPrepareFailureReportsErrorAndStaysIdle() async throws {
+        backend.prepareError = RecordingError.noMicrophone
+        recording.start()
+        try await waitUntil { self.recording.error != nil }
+        XCTAssertEqual(recording.error, .noMicrophone)
         XCTAssertEqual(recording.phase, .idle)
         XCTAssertEqual(backend.beginCount, 0)
     }
@@ -53,9 +64,14 @@ final class TestRecordingTests: XCTestCase {
         let url = try XCTUnwrap(backend.url)
         XCTAssertEqual(recording.phase, .playingBack(url))
         XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+        // Playback waits for the user to press play.
+        let player = try XCTUnwrap(recording.player)
+        XCTAssertFalse(player.isPlaying)
 
         recording.finishPlayback()
         XCTAssertEqual(recording.phase, .idle)
+        XCTAssertNil(recording.player)
+        XCTAssertNil(player.player.currentItem)
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
     }
 
@@ -86,6 +102,7 @@ final class TestRecordingTests: XCTestCase {
         let url = try XCTUnwrap(backend.url)
         await recording.cancel()
         XCTAssertEqual(recording.phase, .idle)
+        XCTAssertNil(recording.player)
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
     }
 
@@ -150,8 +167,10 @@ final class TestRecordingTests: XCTestCase {
 @MainActor
 private final class FakeRecorderBackend: TestRecorderBackend {
     var microphoneGranted = true
+    var prepareError: Error?
     var beginError: Error?
     var finishError: Error?
+    private(set) var prepareCount = 0
     private(set) var beginCount = 0
     private(set) var cancelCount = 0
     private(set) var url: URL?
@@ -159,6 +178,11 @@ private final class FakeRecorderBackend: TestRecorderBackend {
 
     func requestMicrophoneAccess() async -> Bool {
         microphoneGranted
+    }
+
+    func prepareRecording() async throws {
+        if let prepareError { throw prepareError }
+        prepareCount += 1
     }
 
     func beginRecording(
@@ -183,5 +207,14 @@ private final class FakeRecorderBackend: TestRecorderBackend {
 
     func cancelRecording() async {
         cancelCount += 1
+    }
+}
+
+final class PlaybackControlsTests: XCTestCase {
+    func testFormatsTimeAsMinutesAndSeconds() {
+        XCTAssertEqual(PlaybackControls.format(0), "0:00")
+        XCTAssertEqual(PlaybackControls.format(7.9), "0:07")
+        XCTAssertEqual(PlaybackControls.format(65), "1:05")
+        XCTAssertEqual(PlaybackControls.format(-1), "0:00")
     }
 }

@@ -38,10 +38,15 @@ This file guides LLM agents working in this repository. Keep it current as the a
   microphone:
   - 3-second countdown shown large in the centre of the preview.
   - The button becomes a stop button while recording (60-second cap).
-  - Stopping plays the clip back once in the preview.
-  - Recordings are deleted immediately after playback, and whenever the flow
-    is abandoned. Never keep recordings.
-  - The microphone is attached to the session only while recording.
+  - Stopping opens the clip in the preview, paused, with a playback bar:
+    play/pause, a scrub slider, the time, and a stop button.
+  - Playback never starts or ends on its own; it pauses at the end.
+  - The playback stop button ends the review and deletes the recording.
+    Recordings are also deleted whenever the flow is abandoned. Never keep
+    recordings.
+  - The microphone input and movie output are attached with the camera when
+    the preview opens. Adding either to a running session restarts it and
+    blanks the preview, so never attach them at recording time.
 
 ## Non-functional Requirements
 

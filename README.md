@@ -64,16 +64,23 @@ clip so you can hear your microphone and see how your camera records:
 1. Press the record button. A 3-2-1 countdown appears in the middle of the
    preview, then recording starts and the button becomes a stop button.
 2. Press stop (recordings also stop automatically after 60 seconds).
-3. The clip plays back once in the preview, with sound.
+3. The clip opens in the preview, paused on its first frame, with a playback
+   bar: play/pause (or the space bar), a slider to rewind, skip or drag to any
+   point, and a stop button. Playback pauses at the end rather than closing,
+   so you can replay it.
+4. Press the playback bar's stop button to end the review.
 
 Recordings are written to a private temporary folder and are deleted as soon
-as playback ends or is dismissed. Closing the window or switching cameras
+as you stop the review. Closing the window or switching cameras
 abandons a recording and deletes it, and the folder is cleared on launch and
 quit as a safety net.
 
-The microphone is only used while recording. macOS asks for microphone
-permission the first time you start a test recording; grant it under
-**System Settings › Privacy & Security › Microphone** if you miss the prompt.
+The microphone is set up together with the camera when the preview opens
+(adding it later would make the preview go blank for a moment), so macOS shows
+the microphone indicator while the preview is open. It is released when the
+preview is closed. macOS asks for microphone permission the first time you
+open the preview; the preview works without it, and you can grant it later
+under **System Settings › Privacy & Security › Microphone**.
 
 ## Architecture
 
@@ -122,8 +129,8 @@ services:
 - Switching between cameras
 - Menu bar left/right-click behaviour
 - Camera mirror toggle
-- Test recording: microphone prompt, countdown, playback with sound, and that
-  `$TMPDIR/GlimpseTest` is empty afterwards
+- Test recording: microphone prompt, countdown, playback with sound,
+  play/pause, scrubbing, and that `$TMPDIR/GlimpseTest` is empty after stop
 - Launch at login
 - Window positioning beneath the icon
 - Drag and resize, with frame persistence

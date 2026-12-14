@@ -6,7 +6,8 @@ import SwiftUI
 /// on the manager's state. The camera lifecycle (start/stop) is driven by the
 /// window controller in step with the window's visibility, not by this view.
 /// While the camera is running it also hosts the test-recording controls:
-/// countdown, recording indicator, playback and the record button.
+/// countdown, recording indicator, the record button, and playback with its
+/// controls.
 struct PreviewContentView: View {
     @ObservedObject var camera: CameraManager
     @ObservedObject var preferences: Preferences
@@ -35,13 +36,10 @@ struct PreviewContentView: View {
                 configurationGeneration: camera.configurationGeneration
             )
             // Playback sits above the live preview so returning to it is
-            // instant once the clip ends.
-            if case .playingBack(let url) = recording.phase {
-                RecordingPlaybackView(url: url) {
-                    recording.finishPlayback()
-                }
-                .id(url)
-                .transition(.opacity)
+            // instant once the review ends.
+            if let player = recording.player {
+                RecordingPlaybackView(player: player.player)
+                    .transition(.opacity)
             }
             if case .countingDown(let value) = recording.phase {
                 CountdownOverlay(value: value)
@@ -61,11 +59,23 @@ struct PreviewContentView: View {
                 }
             }
         }
-        .overlay(alignment: .bottomTrailing) {
-            RecordButton(phase: recording.phase) {
-                recording.toggle()
+        .overlay(alignment: .bottom) {
+            if let player = recording.player {
+                PlaybackControls(player: player) {
+                    recording.finishPlayback()
+                }
+                .padding(8)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
-            .padding(8)
+        }
+        .overlay(alignment: .bottomTrailing) {
+            // During review the playback bar's stop button takes its place.
+            if recording.player == nil {
+                RecordButton(phase: recording.phase) {
+                    recording.toggle()
+                }
+                .padding(8)
+            }
         }
         .animation(.easeInOut(duration: 0.2), value: recording.phase)
     }

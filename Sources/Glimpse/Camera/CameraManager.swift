@@ -33,10 +33,16 @@ final class CameraManager: ObservableObject {
     private let preferences: Preferences
     private let sessionQueue = DispatchQueue(label: "com.glimpse.camera.session")
 
-    /// Inputs/outputs attached to the session only while a test recording is
-    /// in progress, so the microphone is not in use otherwise.
+    /// Movie output for test recordings. It stays attached to the session
+    /// from the moment the camera is configured: adding it to a running
+    /// session can make the camera switch formats and restart, blanking the
+    /// preview. It does no work until a recording starts.
+    private let movieOutput = AVCaptureMovieFileOutput()
+    /// Microphone input for test recordings, attached together with the
+    /// camera for the same reason as `movieOutput`: adding an input to a
+    /// running session restarts it and blanks the preview. The microphone is
+    /// released whenever the session stops (the preview is hidden).
     private var audioInput: AVCaptureDeviceInput?
-    private var movieOutput: AVCaptureMovieFileOutput?
     private var recordingDelegate: MovieRecordingDelegate?
 
     init(discovery: CameraDiscovering = AVCameraDiscovery(), preferences: Preferences) {
@@ -63,6 +69,9 @@ final class CameraManager: ObservableObject {
             state = .failed(.accessDenied)
             return
         }
+        // Ask for the microphone now too, so it can be attached with the
+        // camera. The preview works without it; only test recording needs it.
+        _ = await requestMicrophoneAccess()
 
         refreshCameras()
         guard let device = CameraSelection.resolve(
@@ -102,18 +111,24 @@ final class CameraManager: ObservableObject {
         cameras = discovery.availableCameras()
     }
 
-    /// Reconfigures the session to capture from `device` and starts it.
+    /// Reconfigures the session to capture from `device` (plus the default
+    /// microphone, when permitted) and starts it.
     private func activate(_ device: CameraDevice) async {
         guard let captureDevice = AVCaptureDevice(uniqueID: device.id) else {
             state = .failed(.deviceUnavailable)
             return
         }
+        let microphone = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+            ? AVCaptureDevice.default(for: .audio).flatMap { try? AVCaptureDeviceInput(device: $0) }
+            : nil
 
         // Safe across the actor boundary: both values are used only inside the
         // serialized `sessionQueue` block below.
         nonisolated(unsafe) let session = session
         nonisolated(unsafe) let sessionDevice = captureDevice
-        let configured: Bool = await withCheckedContinuation { continuation in
+        nonisolated(unsafe) let movieOutput = movieOutput
+        nonisolated(unsafe) let sessionMicrophone = microphone
+        let (configured, microphoneAdded): (Bool, Bool) = await withCheckedContinuation { continuation in
             sessionQueue.async {
                 session.beginConfiguration()
                 for existing in session.inputs {
@@ -124,18 +139,30 @@ final class CameraManager: ObservableObject {
                     session.canAddInput(input)
                 else {
                     session.commitConfiguration()
-                    continuation.resume(returning: false)
+                    continuation.resume(returning: (false, false))
                     return
                 }
                 session.addInput(input)
+                // The microphone and movie output are attached here, with the
+                // camera, so starting a test recording never reconfigures the
+                // running session (which would blank the preview).
+                var microphoneAdded = false
+                if let sessionMicrophone, session.canAddInput(sessionMicrophone) {
+                    session.addInput(sessionMicrophone)
+                    microphoneAdded = true
+                }
+                if !session.outputs.contains(movieOutput), session.canAddOutput(movieOutput) {
+                    session.addOutput(movieOutput)
+                }
                 session.commitConfiguration()
                 if !session.isRunning {
                     session.startRunning()
                 }
-                continuation.resume(returning: true)
+                continuation.resume(returning: (true, microphoneAdded))
             }
         }
 
+        audioInput = microphoneAdded ? microphone : nil
         if configured {
             activeCameraID = device.id
             configurationGeneration &+= 1
@@ -162,12 +189,17 @@ extension CameraManager: TestRecorderBackend {
         }
     }
 
-    func beginRecording(
-        to url: URL,
-        maxDuration: CMTime,
-        onAutoStop: @escaping @MainActor @Sendable () -> Void
-    ) async throws {
-        guard state == .running, movieOutput == nil else { throw RecordingError.recordingFailed }
+    func prepareRecording() async throws {
+        guard state == .running else { throw RecordingError.recordingFailed }
+        // Normally attached when the preview opened.
+        if audioInput != nil { return }
+
+        // Fallback (access granted after the preview opened, or a microphone
+        // connected since): attach it now. This reconfigures the running
+        // session, so the preview may blank briefly this one time.
+        guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
+            throw RecordingError.microphoneAccessDenied
+        }
         guard let microphone = AVCaptureDevice.default(for: .audio) else {
             throw RecordingError.noMicrophone
         }
@@ -175,52 +207,57 @@ extension CameraManager: TestRecorderBackend {
             throw RecordingError.recordingFailed
         }
 
-        let output = AVCaptureMovieFileOutput()
-        output.maxRecordedDuration = maxDuration
-        let delegate = MovieRecordingDelegate {
-            Task { @MainActor in onAutoStop() }
-        }
-        let mirrored = preferences.isCameraMirrored
-
-        // Safe across the actor boundary: these are used only inside the
-        // serialized `sessionQueue` block below.
+        // Safe across the actor boundary: used only inside the serialized
+        // `sessionQueue` block below.
         nonisolated(unsafe) let session = session
         nonisolated(unsafe) let sessionInput = input
-        nonisolated(unsafe) let sessionOutput = output
         let attached: Bool = await withCheckedContinuation { continuation in
             sessionQueue.async {
                 session.beginConfiguration()
-                guard session.canAddInput(sessionInput), session.canAddOutput(sessionOutput) else {
-                    session.commitConfiguration()
-                    continuation.resume(returning: false)
-                    return
-                }
-                session.addInput(sessionInput)
-                session.addOutput(sessionOutput)
-                // Record the image the way it is previewed, so playback looks
-                // like what the user just saw.
-                if let connection = sessionOutput.connection(with: .video),
-                   connection.isVideoMirroringSupported {
-                    connection.automaticallyAdjustsVideoMirroring = false
-                    connection.isVideoMirrored = mirrored
+                let canAdd = session.canAddInput(sessionInput)
+                if canAdd {
+                    session.addInput(sessionInput)
                 }
                 session.commitConfiguration()
-                sessionOutput.startRecording(to: url, recordingDelegate: delegate)
-                continuation.resume(returning: true)
+                continuation.resume(returning: canAdd)
             }
         }
         guard attached else { throw RecordingError.recordingFailed }
-
         audioInput = input
-        movieOutput = output
-        recordingDelegate = delegate
-        // Adding inputs/outputs replaces the preview connection.
         configurationGeneration &+= 1
+    }
+
+    func beginRecording(
+        to url: URL,
+        maxDuration: CMTime,
+        onAutoStop: @escaping @MainActor @Sendable () -> Void
+    ) async throws {
+        guard audioInput != nil, recordingDelegate == nil else { throw RecordingError.recordingFailed }
+
+        let delegate = MovieRecordingDelegate {
+            Task { @MainActor in onAutoStop() }
+        }
+        recordingDelegate = delegate
+        let mirrored = preferences.isCameraMirrored
+
+        nonisolated(unsafe) let output = movieOutput
+        sessionQueue.async {
+            output.maxRecordedDuration = maxDuration
+            // Record the image the way it is previewed, so playback looks
+            // like what the user just saw. A connection property, applied
+            // without reconfiguring the session.
+            if let connection = output.connection(with: .video),
+               connection.isVideoMirroringSupported {
+                connection.automaticallyAdjustsVideoMirroring = false
+                connection.isVideoMirrored = mirrored
+            }
+            output.startRecording(to: url, recordingDelegate: delegate)
+        }
 
         do {
             try await delegate.waitUntilStarted()
         } catch {
-            await detachRecording()
+            recordingDelegate = nil
             throw RecordingError.recordingFailed
         }
     }
@@ -228,55 +265,28 @@ extension CameraManager: TestRecorderBackend {
     func finishRecording() async throws -> URL {
         guard let delegate = recordingDelegate else { throw RecordingError.recordingFailed }
         requestStopRecording()
+        defer { recordingDelegate = nil }
         do {
-            let url = try await delegate.waitUntilFinished()
-            await detachRecording()
-            return url
+            return try await delegate.waitUntilFinished()
         } catch {
-            await detachRecording()
             throw RecordingError.recordingFailed
         }
     }
 
     func cancelRecording() async {
-        guard let delegate = recordingDelegate else { return }
-        requestStopRecording()
-        _ = try? await delegate.waitUntilFinished()
-        await detachRecording()
+        if let delegate = recordingDelegate {
+            requestStopRecording()
+            _ = try? await delegate.waitUntilFinished()
+            recordingDelegate = nil
+        }
     }
 
     private func requestStopRecording() {
-        guard let movieOutput else { return }
         nonisolated(unsafe) let output = movieOutput
         sessionQueue.async {
             if output.isRecording {
                 output.stopRecording()
             }
         }
-    }
-
-    /// Removes the microphone and movie output. Idempotent.
-    private func detachRecording() async {
-        guard let output = movieOutput else { return }
-        let input = audioInput
-        movieOutput = nil
-        audioInput = nil
-        recordingDelegate = nil
-
-        nonisolated(unsafe) let session = session
-        nonisolated(unsafe) let sessionOutput = output
-        nonisolated(unsafe) let sessionInput = input
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            sessionQueue.async {
-                session.beginConfiguration()
-                session.removeOutput(sessionOutput)
-                if let sessionInput {
-                    session.removeInput(sessionInput)
-                }
-                session.commitConfiguration()
-                continuation.resume()
-            }
-        }
-        configurationGeneration &+= 1
     }
 }

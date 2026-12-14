@@ -8,8 +8,10 @@ import Foundation
 protocol TestRecorderBackend: AnyObject {
     /// Returns whether microphone access is granted, prompting if undetermined.
     func requestMicrophoneAccess() async -> Bool
-    /// Adds the microphone and a movie output to the running session and
-    /// starts writing to `url`. `onAutoStop` fires if the recording ends
+    /// Makes sure the microphone is attached, so recording can start the
+    /// moment the countdown ends. Throws if it is unavailable.
+    func prepareRecording() async throws
+    /// Starts writing to `url`; requires `prepareRecording()` first. `onAutoStop` fires if the recording ends
     /// without `finishRecording()` being called (e.g. the duration cap).
     func beginRecording(
         to url: URL,
@@ -23,11 +25,11 @@ protocol TestRecorderBackend: AnyObject {
 }
 
 /// Drives the "test camera & microphone" flow: a countdown, a short recording,
-/// and a single playback, after which the recording is deleted.
+/// and a review of it, after which the recording is deleted.
 ///
 /// Recordings live in a private temporary folder and never outlive their
-/// playback: they are deleted when playback ends or is dismissed, when the
-/// flow is cancelled, and (as a safety net) on launch and quit.
+/// review: they are deleted when the user stops the playback, when the flow is
+/// cancelled, and (as a safety net) on launch and quit.
 @MainActor
 final class TestRecording: ObservableObject {
     enum Phase: Equatable {
@@ -40,6 +42,8 @@ final class TestRecording: ObservableObject {
 
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var error: RecordingError?
+    /// Playback of the finished recording; set only while `playingBack`.
+    @Published private(set) var player: RecordingPlayer?
 
     /// Folder holding the in-flight recording.
     let directory: URL
@@ -94,7 +98,7 @@ final class TestRecording: ObservableObject {
         }
     }
 
-    /// Stops the recording and moves to playback.
+    /// Stops the recording and opens it for review, paused on its first frame.
     func stop() async {
         guard case .recording = phase else { return }
         phase = .finishing
@@ -105,6 +109,7 @@ final class TestRecording: ObservableObject {
                 return
             }
             fileURL = url
+            player = RecordingPlayer(url: url)
             phase = .playingBack(url)
         } catch {
             guard phase == .finishing else { return }
@@ -114,9 +119,10 @@ final class TestRecording: ObservableObject {
         }
     }
 
-    /// Ends playback (finished or dismissed) and deletes the recording.
+    /// Ends the review (the playback stop button) and deletes the recording.
     func finishPlayback() {
         guard case .playingBack = phase else { return }
+        releasePlayer()
         deleteRecording()
         phase = .idle
     }
@@ -132,6 +138,7 @@ final class TestRecording: ObservableObject {
             startTask.cancel()
             await startTask.value
         }
+        releasePlayer()
         switch previous {
         case .recording, .finishing:
             await backend.cancelRecording()
@@ -158,13 +165,27 @@ final class TestRecording: ObservableObject {
             if !Task.isCancelled { error = .microphoneAccessDenied }
             return
         }
+        guard !Task.isCancelled else { return }
+
+        phase = .countingDown(countdownStart)
+        do {
+            try await backend.prepareRecording()
+        } catch {
+            await backend.cancelRecording()
+            guard !Task.isCancelled else { return }
+            fail(with: error)
+            return
+        }
 
         for value in stride(from: countdownStart, through: 1, by: -1) {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled else { break }
             phase = .countingDown(value)
             try? await Task.sleep(for: tick)
         }
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled else {
+            await backend.cancelRecording()
+            return
+        }
 
         let url = directory.appending(path: "\(UUID().uuidString).mov")
         fileURL = url
@@ -174,10 +195,10 @@ final class TestRecording: ObservableObject {
                 Task { await self?.stop() }
             }
         } catch {
+            await backend.cancelRecording()
             deleteRecording()
             guard !Task.isCancelled else { return }
-            self.error = (error as? RecordingError) ?? .recordingFailed
-            phase = .idle
+            fail(with: error)
             return
         }
 
@@ -187,6 +208,16 @@ final class TestRecording: ObservableObject {
             return
         }
         phase = .recording(startedAt: .now)
+    }
+
+    private func fail(with error: Error) {
+        self.error = (error as? RecordingError) ?? .recordingFailed
+        phase = .idle
+    }
+
+    private func releasePlayer() {
+        player?.stop()
+        player = nil
     }
 
     private func deleteRecording() {
